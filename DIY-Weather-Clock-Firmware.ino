@@ -1589,6 +1589,20 @@ void beginWebServer()
   server.on("/checkupdate", HTTP_GET, handleCheckUpdate);   // TEMP: GitHub TLS 1.2 probe
   server.on("/screen", HTTP_GET, []()
   {
+#ifdef ESP32
+    // The kit LCD: show the real 320x240 colour frame (re-rendered by /lcd.bmp),
+    // not the 128x64 shim buffer, which only holds boot/portal text.
+    static const char LCD_PAGE[] PROGMEM =
+      "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
+      "<title>Clock screen</title><style>body{margin:0;background:#080b0c;color:#ddd;"
+      "font:16px sans-serif;text-align:center}h2{margin:18px 0 12px}img{width:min(92vw,"
+      "640px);height:auto;background:#000;box-shadow:0 0 24px #0cc}a{color:#6dd}</style>"
+      "<h2>Live screen</h2><img id=i alt=''><p><a href='/'>Configuration</a></p><script>"
+      "let i=document.querySelector('#i');function u(){i.src='/lcd.bmp?t='+Date.now()}"
+      "i.onload=i.onerror=()=>setTimeout(u,1000);u()</script>";
+    server.send_P(200, PSTR("text/html; charset=utf-8"), LCD_PAGE);
+    return;
+#endif
     // The browser expands the native framebuffer without smoothing, preserving
     // an exact pixel-for-pixel representation of the physical 128x64 OLED.
     static const char PAGE[] PROGMEM =
