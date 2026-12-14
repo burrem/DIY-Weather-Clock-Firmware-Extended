@@ -187,6 +187,12 @@ static int dotPitch(const LcdFont &f)
 static void dotGlyph(uint16_t cp, uint8_t rows[8])
 {
   memset(rows, 0, 8);
+  if (cp == 0xB0)                              // degree: a hollow 4x4 ring, no inner dots
+  {
+    static const uint8_t DEG[4] = { 0x0C, 0x12, 0x12, 0x0C };   // .XX. / X..X / X..X / .XX.
+    for (int r = 0; r < 4; r++) rows[r] = DEG[r];               // bit 4 = column 0
+    return;
+  }
   int gi = ruGlyphIndex(cp);
   if (gi >= 0)
   {
@@ -202,7 +208,10 @@ static void dotGlyph(uint16_t cp, uint8_t rows[8])
       if (cell.getPixel(k, r)) rows[r] |= 16 >> k;
 }
 
-// Anti-aliased dot sprite for a pitch (radius 0.42 * pitch), 4x4 supersampled.
+// Dot shape: square pixels (true) or round LEDs (false).
+static const bool LCD_DOT_SQUARE = true;
+
+// Anti-aliased dot sprite for a pitch (0.84 * pitch across), 4x4 supersampled.
 static const uint8_t *dotSprite(int p)
 {
   static uint8_t spr[16 * 16];
@@ -219,7 +228,7 @@ static const uint8_t *dotSprite(int p)
           for (int i = 0; i < 4; i++)
           {
             float dx = x + (i + 0.5f) / 4 - c, dy = y + (j + 0.5f) / 4 - c;
-            n += dx * dx + dy * dy <= r * r;
+            n += LCD_DOT_SQUARE ? (fabsf(dx) <= r && fabsf(dy) <= r) : (dx * dx + dy * dy <= r * r);
           }
         spr[y * p + x] = n == 16 ? 15 : n * 15 / 16;
       }
@@ -247,7 +256,7 @@ static void dotInk(const uint8_t rows[8], int &first, int &last)
 
 // Monospace 5 + 1 gap, except the minus: 3 dots wide so "-8" does not look like a dash.
 static inline bool dotIsMinus(uint16_t cp) { return cp == '-' || cp == 0x2212; }
-static int dotCharW(uint16_t cp, int p) { return (dotIsMinus(cp) ? 4 : 6) * p; }
+static int dotCharW(uint16_t cp, int p) { return (dotIsMinus(cp) ? 4 : cp == 0xB0 ? 5 : 6) * p; }
 
 static int dotTextWidth(int p, const String &s)
 {
@@ -261,6 +270,7 @@ static int dotDrawGlyph(uint16_t cp, int x, int base, int p, uint16_t c, int fro
   uint8_t rows[8];
   dotGlyph(cp == 0x2212 ? '-' : cp, rows);
   if (dotIsMinus(cp)) { fromCol = 1; toCol = 3; }
+  else if (cp == 0xB0) { fromCol = 0; toCol = 3; }
   int top = base - 7 * p;
   for (int r = 0; r < 8; r++)
     for (int k = fromCol; k <= toCol; k++)

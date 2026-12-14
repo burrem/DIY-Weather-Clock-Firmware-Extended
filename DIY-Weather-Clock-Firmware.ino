@@ -213,6 +213,15 @@ const char *AP_PASSWD = "hackmeinnow";      //Password for the Access Point
 // The kit's panel scans natively as 320x240 landscape (ILI9342-style), so
 // Adafruit_ILI9341's rotation 1 swaps the wrong way. Keep rotation 0 and tell
 // GFX the real size.
+#ifdef ESP32
+static const uint8_t KIT_LED_OFF_LEVEL = LOW;   // checked on the board: LOW = dark
+static void kitLedSet(uint8_t level)
+{
+  const uint8_t pins[3] = { 0, 2, 4 };
+  for (uint8_t p : pins) { pinMode(p, OUTPUT); digitalWrite(p, level); }
+}
+#endif
+
 class KitLcd : public Adafruit_ILI9341
 {
 public:
@@ -631,6 +640,11 @@ void setup()
   {
     Log.println(F("Config button held - entering AP configuration mode."));
   }
+#ifdef ESP32
+  // Kit RGB LED: R=GPIO0, G=GPIO2, B=GPIO4. The BOOT button (GPIO0) is only read
+  // in the window above, so the pins are free from here on: switch the LED off.
+  kitLedSet(KIT_LED_OFF_LEVEL);
+#endif
 
   // Determine if we should start config portal: only when there is NO valid
   // signature at all (current or old) or the button is held. An old signature
