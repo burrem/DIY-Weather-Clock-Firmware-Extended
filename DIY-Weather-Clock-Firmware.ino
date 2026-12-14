@@ -509,6 +509,64 @@ uint8_t pressureHistoryHead  = 0;   // next slot to write
 uint8_t pressureHistoryRevision = 0;
 unsigned long lastPressureSampleMs = 0;
 
+#ifdef ESP32
+// Pressure history survives a reboot, crash or OTA in RTC slow memory (not a
+// power loss), as the ESP8266 clocks do with rtcUserMemory. RTC_NOINIT_ATTR is
+// left untouched by the bootloader; magic + checksum reject power-on garbage and
+// a record from a firmware that placed it differently.
+static const uint32_t RTC_PRESSURE_MAGIC = 0x50524832;   // "PRH2"
+struct PressureRecord
+{
+  uint32_t magic, sum, sinceSampleMs;   // time from the last sample to the save
+  uint8_t  count, head, pad[2];
+  int16_t  samples[PRESSURE_HISTORY_SIZE];
+};
+RTC_NOINIT_ATTR static PressureRecord rtcPressure;
+
+static uint32_t pressureRecordSum()              // over rtcPressure (no struct in the
+{                                                // signature: .ino auto-prototypes)
+  const PressureRecord &r = rtcPressure;
+  uint32_t h = 2166136261u;                     // FNV-1a over everything after `sum`
+  const uint8_t *b = (const uint8_t *)&r.sinceSampleMs;
+  const uint8_t *e = (const uint8_t *)&r + sizeof(r);
+  while (b < e) h = (h ^ *b++) * 16777619u;
+  return h;
+}
+
+static void pressureRtcSave(uint32_t sinceSampleMs)
+{
+  rtcPressure.sinceSampleMs = sinceSampleMs;
+  rtcPressure.count = pressureHistoryCount;
+  rtcPressure.head = pressureHistoryHead;
+  rtcPressure.pad[0] = rtcPressure.pad[1] = 0;
+  memcpy(rtcPressure.samples, pressureHistory, sizeof(pressureHistory));
+  rtcPressure.sum = pressureRecordSum();
+  rtcPressure.magic = RTC_PRESSURE_MAGIC;
+}
+
+// Planned restarts (ESP.restart, OTA) run this, so the 30-min cadence carries over.
+static void pressureRtcOnShutdown()
+{
+  if (pressureHistoryCount) pressureRtcSave(millis() - lastPressureSampleMs);
+}
+
+static void pressureRtcRestore()
+{
+  const PressureRecord &r = rtcPressure;
+  if (r.magic != RTC_PRESSURE_MAGIC || r.sum != pressureRecordSum() ||
+      r.count == 0 || r.count > PRESSURE_HISTORY_SIZE || r.head >= PRESSURE_HISTORY_SIZE)
+    return;                                     // power-on garbage or no history yet
+  if (r.sinceSampleMs > 48UL * 3600000UL) return;   // too old for this timeline
+  memcpy(pressureHistory, r.samples, sizeof(pressureHistory));
+  pressureHistoryCount = r.count;
+  pressureHistoryHead = r.head;
+  pressureHistoryRevision++;
+  lastPressureSampleMs = millis() - r.sinceSampleMs;
+  Log.print(F("Pressure history restored from RTC memory: "));
+  Log.print(pressureHistoryCount); Log.println(F(" samples."));
+}
+#endif
+
 static const uint32_t REBOOT_AFTER_MS = 49UL * 24UL * 60UL * 60UL * 1000UL;
 bool rebootIn10mins = false;
 
@@ -598,7 +656,22 @@ void setup()
     // Leave displayInitialized as false
   }
 
+#ifdef ESP32
+  // GPIO0/2/4 are RTC pads: after a software restart (OTA, settings save) they
+  // can still be driven LOW from switching the kit LED off, and then the BOOT
+  // button reads as pressed. Release them before the button check.
+  gpio_reset_pin(GPIO_NUM_0);
+  gpio_reset_pin(GPIO_NUM_2);
+  gpio_reset_pin(GPIO_NUM_4);
+#endif
   pinMode(BUTTON_PIN, INPUT_PULLUP);
+#ifdef ESP32
+  delay(5);                                    // let the pull-up settle
+#endif
+#ifdef ESP32
+  pressureRtcRestore();
+  esp_register_shutdown_handler(pressureRtcOnShutdown);
+#endif
   // Initialize EEPROM and load stored settings if available
   EEPROM.begin(EEPROM_SIZE);
   bool configMode = false;
@@ -2328,11 +2401,17 @@ static void recordPressureSample(float hpa)
   if (!config_showPressureTrend || hpa < 800.0f || hpa > 1200.0f) return;
   const unsigned long now = millis();
   if (pressureHistoryCount && now - lastPressureSampleMs < 1800000UL) return;
+  // After more than 48 hours without a sample the old history no longer fits.
+  if (pressureHistoryCount && now - lastPressureSampleMs > 48UL * 3600000UL)
+    pressureHistoryCount = 0;
   lastPressureSampleMs = now;
   pressureHistory[pressureHistoryHead] = (int16_t)lroundf(hpa * 10.0f);
   pressureHistoryHead = (pressureHistoryHead + 1) % PRESSURE_HISTORY_SIZE;
   if (pressureHistoryCount < PRESSURE_HISTORY_SIZE) pressureHistoryCount++;
   pressureHistoryRevision++;
+#ifdef ESP32
+  pressureRtcSave(0);   // survives a crash or reboot, not a power loss
+#endif
 }
 
 // Pull the leading numeric value out of a string like "1014hPa" -> 1014.0.
